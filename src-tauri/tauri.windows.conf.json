@@ -1,0 +1,11 @@
+{
+  "bundle": {
+    "resources": {
+      "../Resources/AppIcon.png": "Resources/AppIcon.png",
+      "../Resources/Data/": "Resources/Data/",
+      "../Resources/Fonts/": "Resources/Fonts/",
+      "../Resources/Audio/": "Resources/Audio/",
+      "../MunajjamEngine/": "MunajjamEngine/"
+    }
+  }
+}

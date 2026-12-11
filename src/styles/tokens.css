@@ -1,0 +1,102 @@
+/* Storm Green Lantern Design Tokens — Matches macOS Theme.swift */
+:root {
+  --bg-pure: #000000;
+  --bg-canvas: #060707;
+  --bg-elevated: #0d1010;
+  --bg-control: #161b1b;
+
+  /* Storm Green (#113333) + directional lighting */
+  --storm-green: #113333;
+  --storm-green-light: #245e5e;
+  --storm-green-deep: #0b2323;
+  --storm-green-number: #45a8a8;
+  --storm-green-alive-gradient: linear-gradient(135deg, #245e5e 0%, #113333 52%, #0b2323 100%);
+  --storm-green-pill-gradient: linear-gradient(135deg, #245e5e 0%, #113333 100%);
+
+  /* Typography colors */
+  --text-primary: #ffffff;
+  --text-inactive-verse: rgba(255, 255, 255, 0.45);
+  --text-inactive-number: rgba(255, 255, 255, 0.32);
+  --text-hover-verse: rgba(255, 255, 255, 0.76);
+  --text-secondary: #8e8e93;
+
+  /* Borders & subtle rims */
+  --hairline-border: #1a1a1a;
+  --rim-highlight: rgba(255, 255, 255, 0.16);
+  --rim-subtle: rgba(255, 255, 255, 0.08);
+  --idle-pill: rgba(255, 255, 255, 0.16);
+
+  --font-sans: "Figtree", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+html,
+body,
+#app {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+
+body.mode-expanded {
+  background: var(--bg-canvas);
+}
+
+/* Custom ultra-slim dark scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.25);
+}
+
+button {
+  font-family: inherit;
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  outline: none;
+}
+
+input {
+  font-family: inherit;
+  border: none;
+  background: none;
+  color: inherit;
+  outline: none;
+}
+
+.tactile-btn {
+  transition: transform 0.15s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.tactile-btn:hover {
+  transform: scale(1.015);
+}
+
+.tactile-btn:active {
+  transform: scale(0.97) translateY(1px);
+}
