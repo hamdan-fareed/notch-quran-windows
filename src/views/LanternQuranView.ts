@@ -29,6 +29,8 @@ export class LanternQuranView {
   private renderedAyah: number | null = null;
   private renderedDropdown: ActiveSelectorDropdown = "none";
   private renderedSettings = false;
+  private lastHeaderKey: string | null = null;
+  private lastSettingsKey: string | null = null;
 
   constructor(
     private state: AppStateStore,
@@ -105,21 +107,40 @@ export class LanternQuranView {
   }
 
   render(snap: AppStateSnapshot): void {
-    // 1. Header bar
+    // 1. Header bar (only rebuilt when window mode or settings toggle changes)
     this.renderHeader(snap);
 
     // 2. Settings vs Reader visibility
     if (snap.isShowingSettings) {
       this.readerSplitEl.style.display = "none";
       this.settingsView.el.style.display = "flex";
-      this.settingsView.render(snap);
+      const settingsKey = [
+        snap.autostartEnabled,
+        snap.openOnHoverEnabled,
+        snap.soundEffectsEnabled,
+        snap.hotkey.accelerator,
+        snap.munajjamRunning,
+        snap.munajjamStatusText ?? "",
+        snap.munajjamError ?? "",
+        this.dataStore.reciters.map((r) => `${r.id}:${r.name}`).join("|"),
+      ].join("::");
+      if (!this.renderedSettings || this.lastSettingsKey !== settingsKey) {
+        this.lastSettingsKey = settingsKey;
+        this.settingsView.render(snap);
+      } else {
+        this.settingsView.updateProgress(snap);
+      }
       this.renderedSettings = true;
     } else {
+      if (this.renderedSettings) {
+        this.settingsView.cleanup();
+        this.lastSettingsKey = null;
+      }
       this.settingsView.el.style.display = "none";
       this.readerSplitEl.style.display = "flex";
       this.renderedSettings = false;
 
-      // Left control column
+      // Left control column (diffed in-place; zero DOM destruction)
       this.leftColumn.update(snap);
 
       // Loading wavy indicator
@@ -129,7 +150,7 @@ export class LanternQuranView {
         snap.loadingStatusText
       );
 
-      // Right verse list (rebuild only when surah or active ayah changes)
+      // Right verse list (update/scroll only when surah or active ayah changes)
       if (
         this.renderedSurahId !== snap.currentSurahId ||
         this.renderedAyah !== snap.currentAyah ||
@@ -167,6 +188,12 @@ export class LanternQuranView {
   }
 
   private renderHeader(snap: AppStateSnapshot): void {
+    const headerKey = `${this.isExpandedWindow}:${snap.isShowingSettings}`;
+    if (this.lastHeaderKey === headerKey) {
+      return;
+    }
+    this.lastHeaderKey = headerKey;
+
     this.topBarEl.innerHTML = "";
     if (this.isExpandedWindow) {
       this.topBarEl.className = "expanded-top-header";
@@ -188,27 +215,28 @@ export class LanternQuranView {
       settingsBtn.style.color = snap.isShowingSettings
         ? "var(--text-primary)"
         : "var(--text-secondary)";
-      settingsBtn.onclick = () => {
-        playClickSound(snap.soundEffectsEnabled);
+      settingsBtn.addEventListener("click", () => {
+        const cur = this.state.get();
+        playClickSound(cur.soundEffectsEnabled);
         this.state.patch(
           {
             activeDropdown: "none",
-            isShowingSettings: !snap.isShowingSettings,
+            isShowingSettings: !cur.isShowingSettings,
           },
           false
         );
-      };
+      });
 
       const notchBtn = document.createElement("button");
       notchBtn.type = "button";
       notchBtn.className = "notch-return-pill tactile-btn";
       notchBtn.innerHTML = `${COLLAPSE_SVG}<span>Notch</span>`;
       notchBtn.title = "Return to Notch";
-      notchBtn.onclick = () => {
-        playClickSound(snap.soundEffectsEnabled);
+      notchBtn.addEventListener("click", () => {
+        playClickSound(this.state.get().soundEffectsEnabled);
         this.state.patch({ activeDropdown: "none" }, false);
         this.onExpandOrCollapse();
-      };
+      });
 
       right.append(settingsBtn, notchBtn);
       this.topBarEl.append(left, title, right);
@@ -229,24 +257,24 @@ export class LanternQuranView {
       expandBtn.className = "icon-btn tactile-btn";
       expandBtn.innerHTML = EXPAND_SVG;
       expandBtn.title = "Expand to Desktop Window";
-      expandBtn.onclick = () => {
-        playClickSound(snap.soundEffectsEnabled);
+      expandBtn.addEventListener("click", () => {
+        playClickSound(this.state.get().soundEffectsEnabled);
         this.state.patch({ activeDropdown: "none" }, false);
         this.onExpandOrCollapse();
-      };
+      });
 
       const settingsBtn = document.createElement("button");
       settingsBtn.type = "button";
       settingsBtn.className = "icon-btn tactile-btn";
       settingsBtn.innerHTML = GEAR_SVG;
       settingsBtn.title = "Settings";
-      settingsBtn.onclick = () => {
-        playClickSound(snap.soundEffectsEnabled);
+      settingsBtn.addEventListener("click", () => {
+        playClickSound(this.state.get().soundEffectsEnabled);
         this.state.patch(
           { activeDropdown: "none", isShowingSettings: true },
           false
         );
-      };
+      });
 
       actions.append(expandBtn, settingsBtn);
       this.topBarEl.append(balance, title, actions);
@@ -257,6 +285,7 @@ export class LanternQuranView {
 
   private renderVerses(snap: AppStateSnapshot): void {
     const surahChanged = this.renderedSurahId !== snap.currentSurahId;
+    const ayahChanged = this.renderedAyah !== snap.currentAyah;
     const surahName =
       this.dataStore.chapter(snap.currentSurahId)?.name_simple ?? "Al-Fatihah";
 
@@ -271,7 +300,7 @@ export class LanternQuranView {
             surahId: snap.currentSurahId,
             surahName,
             isActive: verse.ayah === snap.currentAyah,
-            soundEnabled: snap.soundEffectsEnabled,
+            isSoundEnabled: () => this.state.get().soundEffectsEnabled,
             onSelect: (ayah) => {
               this.state.patch({ activeDropdown: "none" }, false);
               this.jumpToAyah(ayah);
@@ -292,12 +321,14 @@ export class LanternQuranView {
 
     this.renderedAyah = snap.currentAyah;
 
-    // Smooth auto-scroll to active verse
-    const activeRow = this.verseScrollEl.querySelector<HTMLElement>(
-      `.verse-row[data-ayah="${snap.currentAyah}"]`
-    );
-    if (activeRow && !this.renderedSettings) {
-      activeRow.scrollIntoView({ behavior: "smooth", block: "center" });
+    // Smooth auto-scroll only when surah or ayah changes
+    if (surahChanged || ayahChanged) {
+      const activeRow = this.verseScrollEl.querySelector<HTMLElement>(
+        `.verse-row[data-ayah="${snap.currentAyah}"]`
+      );
+      if (activeRow && !this.renderedSettings) {
+        activeRow.scrollIntoView({ behavior: "smooth", block: "center" });
+      }
     }
   }
 }

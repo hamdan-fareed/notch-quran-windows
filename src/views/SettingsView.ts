@@ -8,6 +8,7 @@ export class SettingsView {
   readonly el: HTMLElement;
   private scrollEl: HTMLElement;
   private isRecordingShortcut = false;
+  private keyRecorderHandler: ((e: KeyboardEvent) => void) | null = null;
   private customReciterName = "";
   private singleSurahNumber = 1;
   private renamingReciterId: string | null = null;
@@ -40,7 +41,7 @@ export class SettingsView {
       doneBtn.textContent = "Done";
       doneBtn.onclick = () => {
         playClickSound(this.state.get().soundEffectsEnabled);
-        this.isRecordingShortcut = false;
+        this.cleanup();
         this.state.patch({ isShowingSettings: false }, false);
       };
       header.appendChild(doneBtn);
@@ -48,6 +49,22 @@ export class SettingsView {
     }
 
     this.el.appendChild(this.scrollEl);
+  }
+
+  cleanup(): void {
+    this.isRecordingShortcut = false;
+    if (this.keyRecorderHandler) {
+      window.removeEventListener("keydown", this.keyRecorderHandler, true);
+      this.keyRecorderHandler = null;
+    }
+  }
+
+  updateProgress(snap: AppStateSnapshot): void {
+    this.wavy.update(
+      snap.munajjamRunning,
+      snap.munajjamProgress,
+      snap.munajjamStatusText
+    );
   }
 
   render(snap: AppStateSnapshot): void {
@@ -82,7 +99,7 @@ export class SettingsView {
         snap.openOnHoverEnabled,
         (next) => {
           playClickSound(snap.soundEffectsEnabled);
-          this.state.patch({ openOnHoverEnabled: next });
+          void this.state.updatePrefs({ openOnHoverEnabled: next });
         }
       )
     );
@@ -94,7 +111,7 @@ export class SettingsView {
         snap.soundEffectsEnabled,
         (next) => {
           playClickSound(next);
-          this.state.patch({ soundEffectsEnabled: next });
+          void this.state.updatePrefs({ soundEffectsEnabled: next });
         }
       )
     );
@@ -132,7 +149,7 @@ export class SettingsView {
     recBtn.onclick = () => {
       playClickSound(snap.soundEffectsEnabled);
       if (this.isRecordingShortcut) {
-        this.isRecordingShortcut = false;
+        this.cleanup();
         this.render(this.state.get());
         return;
       }
@@ -148,7 +165,7 @@ export class SettingsView {
       resetBtn.textContent = "Reset";
       resetBtn.onclick = async () => {
         playClickSound(snap.soundEffectsEnabled);
-        this.isRecordingShortcut = false;
+        this.cleanup();
         await bridge.updateGlobalHotkey("Alt+Q", "Alt + Q");
         this.state.patch({
           hotkey: { accelerator: "Alt+Q", displayLabel: "Alt + Q" },
@@ -277,11 +294,28 @@ export class SettingsView {
           this.customReciterName || undefined
         );
         await this.dataStore.refreshReciters();
-        this.state.patch({
-          currentReciterId: rec.id,
-          munajjamStatusText: `Imported ${rec.name}`,
-          munajjamError: null,
-        });
+        if (this.isExpandedWindow) {
+          await bridge.emit("player:cmd", {
+            type: "selectReciter",
+            reciterId: rec.id,
+          });
+          this.state.patch(
+            {
+              munajjamStatusText: `Imported ${rec.name}`,
+              munajjamError: null,
+            },
+            false
+          );
+        } else {
+          await bridge.emit("player:cmd", {
+            type: "selectReciter",
+            reciterId: rec.id,
+          });
+          this.state.patch({
+            munajjamStatusText: `Imported ${rec.name}`,
+            munajjamError: null,
+          });
+        }
       } catch (err) {
         this.state.patch({
           munajjamError: String(err),
@@ -428,6 +462,7 @@ export class SettingsView {
   }
 
   private startShortcutRecorder(): void {
+    this.cleanup();
     this.isRecordingShortcut = true;
     this.render(this.state.get());
 
@@ -447,8 +482,7 @@ export class SettingsView {
       const accelerator = [...mods, key].join("+");
       const displayLabel = [...mods, key].join(" + ");
 
-      window.removeEventListener("keydown", onKeyDown, true);
-      this.isRecordingShortcut = false;
+      this.cleanup();
 
       try {
         await bridge.updateGlobalHotkey(accelerator, displayLabel);
@@ -458,6 +492,7 @@ export class SettingsView {
       }
     };
 
+    this.keyRecorderHandler = onKeyDown;
     window.addEventListener("keydown", onKeyDown, true);
   }
 

@@ -1,5 +1,5 @@
 use crate::settings::{SettingsStore, WindowBounds};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -19,6 +19,11 @@ const NOTCH_TOP_OFFSET: f64 = 0.0;
 
 // 0 = idle, 1 = playing, 2 = drawer
 static CURRENT_NOTCH_MODE: AtomicU8 = AtomicU8::new(0);
+static OPEN_ON_HOVER_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_open_on_hover_enabled(enabled: bool) {
+    OPEN_ON_HOVER_ENABLED.store(enabled, Ordering::Relaxed);
+}
 
 fn primary_monitor_width(app: &AppHandle) -> f64 {
     if let Ok(Some(monitor)) = app.primary_monitor() {
@@ -77,6 +82,8 @@ fn start_hover_polling(app: AppHandle) {
         let mut inside_ms: u64 = 0;
         let mut outside_ms: u64 = 0;
         let mut sent_open = false;
+        let mut sent_close = false;
+        let mut last_mode = CURRENT_NOTCH_MODE.load(Ordering::Relaxed);
 
         loop {
             std::thread::sleep(Duration::from_millis(50));
@@ -103,31 +110,62 @@ fn start_hover_polling(app: AppHandle) {
                 _ => (NOTCH_IDLE_W, 28.0),
             };
 
-            let rect_x = origin_x + ((screen_w - w) * 0.5);
-            let rect_y = origin_y + NOTCH_TOP_OFFSET;
+            // Prefer actual OS-placed window position so OS menu-bar clamping never causes hit-rect drift
+            let (rect_x, rect_y) = if let Some(win) = app.get_webview_window("notch") {
+                if let Ok(pos) = win.outer_position() {
+                    (pos.x as f64 / scale, pos.y as f64 / scale)
+                } else {
+                    (origin_x + ((screen_w - w) * 0.5), origin_y + NOTCH_TOP_OFFSET)
+                }
+            } else {
+                (origin_x + ((screen_w - w) * 0.5), origin_y + NOTCH_TOP_OFFSET)
+            };
+
             let is_inside =
                 cx >= rect_x && cx <= rect_x + w && cy >= rect_y && cy <= rect_y + h;
 
+            if mode != last_mode {
+                // If drawer just collapsed while cursor is over the pill, require leaving before hover-reopen
+                if last_mode == 2 && mode != 2 {
+                    sent_open = is_inside;
+                    inside_ms = 0;
+                }
+                if mode == 2 {
+                    sent_close = false;
+                    outside_ms = 0;
+                }
+                last_mode = mode;
+            }
+
             if mode != 2 {
-                sent_open = false;
                 outside_ms = 0;
+                sent_close = false;
+                if !OPEN_ON_HOVER_ENABLED.load(Ordering::Relaxed) {
+                    inside_ms = 0;
+                    sent_open = false;
+                    continue;
+                }
                 if is_inside {
-                    inside_ms = inside_ms.saturating_add(50);
-                    if inside_ms >= 200 && !sent_open {
-                        sent_open = true;
-                        let _ = app.emit("notch:hover-state", "open");
+                    if !sent_open {
+                        inside_ms = inside_ms.saturating_add(50);
+                        if inside_ms >= 200 {
+                            sent_open = true;
+                            let _ = app.emit("notch:hover-state", "open");
+                        }
                     }
                 } else {
                     inside_ms = 0;
+                    sent_open = false;
                 }
             } else {
                 inside_ms = 0;
                 if is_inside {
                     outside_ms = 0;
-                } else {
+                    sent_close = false;
+                } else if !sent_close {
                     outside_ms = outside_ms.saturating_add(50);
                     if outside_ms >= 400 {
-                        outside_ms = 0;
+                        sent_close = true;
                         let _ = app.emit("notch:hover-state", "close");
                     }
                 }
@@ -136,7 +174,7 @@ fn start_hover_polling(app: AppHandle) {
     });
 }
 
-pub fn set_notch_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
+pub fn set_notch_mode(app: &AppHandle, mode: &str, focus: bool) -> Result<(), String> {
     let win = app
         .get_webview_window("notch")
         .ok_or_else(|| "Notch window not found".to_string())?;
@@ -157,7 +195,7 @@ pub fn set_notch_mode(app: &AppHandle, mode: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let _ = win.show();
 
-    if mode == "drawer" {
+    if mode == "drawer" && focus {
         let _ = win.set_focus();
     }
 
@@ -170,6 +208,7 @@ pub fn open_expanded_window(app: &AppHandle) -> Result<(), String> {
         let _ = win.unminimize();
         let _ = win.set_focus();
         let _ = app.emit("expanded:visibility", true);
+        let _ = app.emit("expanded:opened", ());
         return Ok(());
     }
 

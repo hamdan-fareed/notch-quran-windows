@@ -3,6 +3,7 @@ import "./styles/notch.css";
 import "./styles/reader.css";
 import "./styles/settings.css";
 
+import type { AppSettings } from "./models/quran";
 import { AudioPlayerManager } from "./services/audioPlayer";
 import { bridge } from "./services/bridge";
 import { QuranDataStore } from "./services/dataStore";
@@ -27,6 +28,8 @@ async function bootstrap(): Promise<void> {
 
   if (isNotchOwner) {
     const audioPlayer = new AudioPlayerManager(state, dataStore, true);
+    await audioPlayer.prepareInitialMetadata();
+
     const notchView = new NotchRootView(state, dataStore, audioPlayer);
     root.appendChild(notchView.el);
 
@@ -51,13 +54,13 @@ async function bootstrap(): Promise<void> {
       state.patch({ openTrigger: "shortcut", isShowingSettings: true });
     });
 
-    // Esc dismisses shortcut-pinned drawer
+    // Esc dismisses dropdown or open drawer (both hover and shortcut)
     window.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
         const cur = state.get();
         if (cur.activeDropdown !== "none") {
           state.patch({ activeDropdown: "none" }, false);
-        } else if (cur.openTrigger === "shortcut") {
+        } else if (cur.openTrigger !== "none") {
           state.patch({
             openTrigger: "none",
             isShowingSettings: false,
@@ -83,6 +86,26 @@ async function bootstrap(): Promise<void> {
         void audioPlayer.selectReciter(cmd.reciterId);
       else if (cmd.type === "requestSync")
         void bridge.emit("state:sync", state.get());
+    });
+
+    // Preference updates forwarded from Expanded window
+    await bridge.listen<{
+      openOnHoverEnabled?: boolean;
+      soundEffectsEnabled?: boolean;
+    }>("prefs:cmd", (ev) => {
+      void state.updatePrefs(ev.payload);
+    });
+
+    await bridge.listen("expanded:opened", () => {
+      void bridge.emit("state:sync", state.get());
+    });
+
+    await bridge.listen<AppSettings>("prefs:updated", (ev) => {
+      state.applyPrefsFromRust(ev.payload);
+    });
+
+    await bridge.listen<boolean>("autostart:updated", (ev) => {
+      state.patch({ autostartEnabled: ev.payload });
     });
 
     await bridge.listen("reciters:updated", async () => {
@@ -138,12 +161,20 @@ async function bootstrap(): Promise<void> {
       state.applyExternalSync(ev.payload);
     });
 
+    await bridge.listen<AppSettings>("prefs:updated", (ev) => {
+      state.applyPrefsFromRust(ev.payload);
+    });
+
+    await bridge.listen<boolean>("autostart:updated", (ev) => {
+      state.patch({ autostartEnabled: ev.payload }, false);
+    });
+
     await bridge.listen("reciters:updated", async () => {
       await dataStore.refreshReciters();
       lanternView.render(state.get());
     });
 
-    // Request latest playback state from notch owner
+    // Request latest live playback state from notch owner immediately
     void bridge.emit("player:cmd", { type: "requestSync" });
   }
 }

@@ -58,9 +58,11 @@ export class AppStateStore {
   };
 
   private listeners = new Set<Listener>();
-  private fullSettings: AppSettings | null = null;
+  private initialized = false;
   private isNotchOwner: boolean;
   private saveTimer: number | null = null;
+  private lastBroadcastMs = 0;
+  private trailingSyncTimer: number | null = null;
 
   constructor(isNotchOwner: boolean) {
     this.isNotchOwner = isNotchOwner;
@@ -71,7 +73,7 @@ export class AppStateStore {
       bridge.getAppSettings(),
       bridge.getAutostartEnabled(),
     ]);
-    this.fullSettings = settings;
+    this.initialized = true;
     this.patch(
       {
         currentSurahId: settings.lastSurahId || 1,
@@ -97,44 +99,96 @@ export class AppStateStore {
 
   patch(partial: Partial<AppStateSnapshot>, broadcast = true): void {
     const prev = this.state;
-    this.state = { ...this.state, ...partial };
+    const next = { ...prev, ...partial };
+    this.state = next;
+
     for (const fn of this.listeners) {
-      fn(this.state);
+      fn(next);
     }
 
-    if (
-      this.isNotchOwner &&
-      (partial.currentSurahId !== undefined ||
-        partial.currentAyah !== undefined ||
-        partial.currentReciterId !== undefined ||
-        partial.openOnHoverEnabled !== undefined ||
-        partial.soundEffectsEnabled !== undefined)
-    ) {
-      this.scheduleSave();
+    const surahChanged = next.currentSurahId !== prev.currentSurahId;
+    const ayahChanged = next.currentAyah !== prev.currentAyah;
+    const reciterChanged = next.currentReciterId !== prev.currentReciterId;
+    const prefChanged =
+      next.openOnHoverEnabled !== prev.openOnHoverEnabled ||
+      next.soundEffectsEnabled !== prev.soundEffectsEnabled;
+    const playStateChanged = next.isPlaying !== prev.isPlaying;
+
+    if (this.isNotchOwner && this.initialized) {
+      if (surahChanged || reciterChanged || prefChanged || (playStateChanged && !next.isPlaying)) {
+        void this.flushSave();
+      } else if (ayahChanged) {
+        this.scheduleSave();
+      }
     }
 
     if (broadcast && this.isNotchOwner) {
-      void bridge.emit("state:sync", this.state);
+      const discreteChanged =
+        surahChanged ||
+        ayahChanged ||
+        reciterChanged ||
+        prefChanged ||
+        playStateChanged ||
+        next.isLoadingAudio !== prev.isLoadingAudio ||
+        next.loadingStatusText !== prev.loadingStatusText ||
+        next.openTrigger !== prev.openTrigger ||
+        next.autostartEnabled !== prev.autostartEnabled ||
+        next.hotkey.accelerator !== prev.hotkey.accelerator ||
+        next.munajjamRunning !== prev.munajjamRunning ||
+        next.munajjamStatusText !== prev.munajjamStatusText ||
+        next.munajjamError !== prev.munajjamError;
+
+      if (discreteChanged) {
+        this.emitSyncNow();
+      } else {
+        this.emitSyncThrottled();
+      }
     }
 
-    // Update notch window geometry if notch state changed
     if (
       this.isNotchOwner &&
-      (prev.openTrigger !== this.state.openTrigger ||
-        prev.isPlaying !== this.state.isPlaying)
+      (prev.openTrigger !== next.openTrigger || playStateChanged)
     ) {
       const mode =
-        this.state.openTrigger !== "none"
+        next.openTrigger !== "none"
           ? "drawer"
-          : this.state.isPlaying
+          : next.isPlaying
           ? "playing"
           : "idle";
-      void bridge.setNotchMode(mode);
+      const shouldFocus = next.openTrigger === "shortcut";
+      void bridge.setNotchMode(mode, shouldFocus);
     }
   }
 
+  /**
+   * Update user preference toggles from either Notch or Expanded window,
+   * persisting atomically in Rust and broadcasting to both windows.
+   */
+  async updatePrefs(prefs: {
+    openOnHoverEnabled?: boolean;
+    soundEffectsEnabled?: boolean;
+  }): Promise<void> {
+    this.patch(prefs, false);
+    if (this.isNotchOwner) {
+      await this.flushSave();
+    } else {
+      await bridge.emit("prefs:cmd", prefs);
+    }
+  }
+
+  applyPrefsFromRust(settings: AppSettings): void {
+    this.patch(
+      {
+        openOnHoverEnabled: settings.openOnHoverEnabled,
+        soundEffectsEnabled: settings.soundEffectsEnabled,
+        hotkey: settings.hotkey,
+      },
+      false
+    );
+  }
+
   applyExternalSync(snapshot: AppStateSnapshot): void {
-    // Expanded window preserves its own local settings/dropdown view state
+    // Expanded window preserves its own local settings/dropdown/drawer view state
     this.state = {
       ...snapshot,
       isShowingSettings: this.state.isShowingSettings,
@@ -146,23 +200,51 @@ export class AppStateStore {
     }
   }
 
+  async flushSave(): Promise<void> {
+    if (!this.isNotchOwner || !this.initialized) return;
+    if (this.saveTimer !== null) {
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    await bridge.savePlaybackPrefs({
+      lastSurahId: this.state.currentSurahId,
+      lastAyah: this.state.currentAyah,
+      lastReciterId: this.state.currentReciterId,
+      openOnHoverEnabled: this.state.openOnHoverEnabled,
+      soundEffectsEnabled: this.state.soundEffectsEnabled,
+    });
+  }
+
   private scheduleSave(): void {
-    if (!this.fullSettings) return;
+    if (!this.initialized) return;
     if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
-    this.saveTimer = window.setTimeout(async () => {
-      if (!this.fullSettings) return;
-      const latest = await bridge.getAppSettings();
-      const updated: AppSettings = {
-        ...latest,
-        lastSurahId: this.state.currentSurahId,
-        lastAyah: this.state.currentAyah,
-        lastReciterId: this.state.currentReciterId,
-        openOnHoverEnabled: this.state.openOnHoverEnabled,
-        soundEffectsEnabled: this.state.soundEffectsEnabled,
-        hotkey: this.state.hotkey,
-      };
-      this.fullSettings = updated;
-      await bridge.saveAppSettings(updated);
+    this.saveTimer = window.setTimeout(() => {
+      this.saveTimer = null;
+      void this.flushSave();
     }, 250);
+  }
+
+  private emitSyncNow(): void {
+    if (this.trailingSyncTimer !== null) {
+      window.clearTimeout(this.trailingSyncTimer);
+      this.trailingSyncTimer = null;
+    }
+    this.lastBroadcastMs = performance.now();
+    void bridge.emit("state:sync", this.state);
+  }
+
+  private emitSyncThrottled(): void {
+    const now = performance.now();
+    const elapsed = now - this.lastBroadcastMs;
+    if (elapsed >= 200) {
+      this.emitSyncNow();
+      return;
+    }
+    if (this.trailingSyncTimer === null) {
+      this.trailingSyncTimer = window.setTimeout(() => {
+        this.trailingSyncTimer = null;
+        this.emitSyncNow();
+      }, 200 - elapsed);
+    }
   }
 }

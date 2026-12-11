@@ -17,6 +17,7 @@ export class AudioPlayerManager {
   private currentTimestamps: AyahTimestamp[] = [];
   private pendingSeekAyah: number | null = null;
   private syncTimer: number | null = null;
+  private opSeq = 0;
   private state: AppStateStore;
   private dataStore: QuranDataStore;
   private isOwner: boolean;
@@ -34,9 +35,18 @@ export class AudioPlayerManager {
         this.pendingSeekAyah = null;
         this.onTimeUpdate();
       });
-      this.audio.addEventListener("ended", () => this.handleSurahFinished());
+      this.audio.addEventListener("ended", () => void this.handleSurahFinished());
       this.setupMediaSession();
     }
+  }
+
+  async prepareInitialMetadata(): Promise<void> {
+    const snap = this.state.get();
+    this.currentTimestamps = await this.dataStore.timestamps(
+      snap.currentReciterId,
+      snap.currentSurahId
+    );
+    this.updateMediaMetadata();
   }
 
   private setupMediaSession(): void {
@@ -87,14 +97,18 @@ export class AudioPlayerManager {
     ayah = 1,
     reciterId?: string
   ): Promise<void> {
+    const seq = ++this.opSeq;
     const snap = this.state.get();
     const targetReciter = reciterId ?? snap.currentReciterId;
     this.state.patch({
       currentSurahId: surahId,
+      currentAyah: ayah,
       currentReciterId: targetReciter,
     });
 
     const url = await this.dataStore.audioUrl(targetReciter, surahId);
+    if (seq !== this.opSeq) return;
+
     if (!url) {
       this.stopAndClear();
       const reciterName =
@@ -114,6 +128,7 @@ export class AudioPlayerManager {
 
     if (needsReload) {
       this.audio.pause();
+      this.stopSyncTimer();
       this.state.patch({
         isLoadingAudio: true,
         loadingProgress: null,
@@ -129,6 +144,7 @@ export class AudioPlayerManager {
         targetReciter,
         surahId
       );
+      if (seq !== this.opSeq) return;
 
       this.state.patch({
         isLoadingAudio: false,
@@ -136,7 +152,7 @@ export class AudioPlayerManager {
       });
     }
 
-    await this.seekToAyah(ayah, true);
+    await this.seekToAyah(ayah, true, seq);
   }
 
   async jumpToAyah(ayah: number): Promise<void> {
@@ -149,10 +165,12 @@ export class AudioPlayerManager {
       await this.play(snap.currentSurahId, ayah, snap.currentReciterId);
       return;
     }
-    await this.seekToAyah(ayah, true);
+    const seq = ++this.opSeq;
+    await this.seekToAyah(ayah, true, seq);
   }
 
   async selectSurah(surahId: number): Promise<void> {
+    const seq = ++this.opSeq;
     const snap = this.state.get();
     const shouldPlay = snap.isPlaying;
     this.state.patch({
@@ -170,19 +188,24 @@ export class AudioPlayerManager {
         snap.currentReciterId,
         surahId
       );
+      if (seq !== this.opSeq) return;
       this.updateMediaMetadata();
     }
   }
 
   async selectReciter(reciterId: string): Promise<void> {
+    const seq = ++this.opSeq;
     const snap = this.state.get();
     const wasPlaying = snap.isPlaying;
     let targetSurah = snap.currentSurahId;
     let targetAyah = snap.currentAyah;
 
     const hasSurah = await this.dataStore.audioUrl(reciterId, targetSurah);
+    if (seq !== this.opSeq) return;
+
     if (!hasSurah) {
       const first = await this.dataStore.firstAvailableSurah(reciterId);
+      if (seq !== this.opSeq) return;
       if (first) {
         targetSurah = first;
         targetAyah = 1;
@@ -205,14 +228,18 @@ export class AudioPlayerManager {
         reciterId,
         targetSurah
       );
+      if (seq !== this.opSeq) return;
       this.updateMediaMetadata();
     }
   }
 
   pause(): void {
+    ++this.opSeq;
     this.audio.pause();
     this.stopSyncTimer();
+    this.pendingSeekAyah = null;
     this.state.patch({ isPlaying: false });
+    void this.state.flushSave();
     this.updateMediaMetadata();
   }
 
@@ -222,8 +249,13 @@ export class AudioPlayerManager {
       await this.play(snap.currentSurahId, snap.currentAyah, snap.currentReciterId);
       return;
     }
+    const seq = this.opSeq;
     try {
       await this.audio.play();
+      if (seq !== this.opSeq) {
+        this.audio.pause();
+        return;
+      }
       this.state.patch({ isPlaying: true });
       this.startSyncTimer();
     } catch {
@@ -258,30 +290,74 @@ export class AudioPlayerManager {
     }
   }
 
-  private waitForMetadata(): Promise<void> {
+  private waitForMetadata(seq: number): Promise<boolean> {
     if (this.audio.readyState >= 1 && Number.isFinite(this.audio.duration)) {
-      return Promise.resolve();
+      return Promise.resolve(seq === this.opSeq);
     }
     return new Promise((resolve) => {
-      const onMeta = () => {
-        this.audio.removeEventListener("loadedmetadata", onMeta);
-        resolve();
+      const cleanup = () => {
+        this.audio.removeEventListener("loadedmetadata", onReady);
+        this.audio.removeEventListener("error", onFail);
+        this.audio.removeEventListener("abort", onFail);
       };
-      this.audio.addEventListener("loadedmetadata", onMeta);
+      const onReady = () => {
+        cleanup();
+        resolve(seq === this.opSeq);
+      };
+      const onFail = () => {
+        cleanup();
+        resolve(false);
+      };
+      this.audio.addEventListener("loadedmetadata", onReady);
+      this.audio.addEventListener("error", onFail);
+      this.audio.addEventListener("abort", onFail);
     });
   }
 
-  private async seekToAyah(ayah: number, startPlaying: boolean): Promise<void> {
+  private waitForSeeked(seq: number): Promise<void> {
+    if (!this.audio.seeking) {
+      this.pendingSeekAyah = null;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(timer);
+        this.audio.removeEventListener("seeked", finish);
+        if (seq === this.opSeq) {
+          this.pendingSeekAyah = null;
+        }
+        resolve();
+      };
+      const timer = window.setTimeout(finish, 300);
+      this.audio.addEventListener("seeked", finish);
+    });
+  }
+
+  private async seekToAyah(
+    ayah: number,
+    startPlaying: boolean,
+    seq: number
+  ): Promise<void> {
     this.pendingSeekAyah = ayah;
     this.state.patch({ currentAyah: ayah });
 
     const ts = this.currentTimestamps.find((t) => t.ayah === ayah);
     const targetSeconds = ts ? Math.max(0, ts.start_ms / 1000) : 0;
 
-    await this.waitForMetadata();
+    const ready = await this.waitForMetadata(seq);
+    if (!ready || seq !== this.opSeq) return;
 
-    if (Math.abs(this.audio.currentTime - targetSeconds) > 0.02) {
-      this.audio.currentTime = targetSeconds;
+    const duration = Number.isFinite(this.audio.duration) ? this.audio.duration : 0;
+    const clampedTarget =
+      duration > 0 ? Math.min(targetSeconds, Math.max(0, duration - 0.05)) : targetSeconds;
+
+    if (Math.abs(this.audio.currentTime - clampedTarget) > 0.02) {
+      this.audio.currentTime = clampedTarget;
+      await this.waitForSeeked(seq);
+      if (seq !== this.opSeq) return;
     } else {
       this.pendingSeekAyah = null;
     }
@@ -310,39 +386,43 @@ export class AudioPlayerManager {
   }
 
   private onTimeUpdate(): void {
+    const prev = this.state.get();
     const current = this.audio.currentTime || 0;
-    const duration = this.audio.duration || 0;
+    const duration = Number.isFinite(this.audio.duration) ? this.audio.duration : 0;
     const progress = duration > 0 ? Math.min(1, Math.max(0, current / duration)) : 0;
+    const curFmt = formatTime(current);
+    const totFmt = formatTime(duration);
 
-    // Guard against stale 0:00 timeupdate events while a seek is still in flight
+    let nextAyah = prev.currentAyah;
     if (this.pendingSeekAyah !== null || this.audio.seeking) {
-      this.state.patch({
-        currentAyah: this.pendingSeekAyah ?? this.state.get().currentAyah,
-        playbackProgress: progress,
-        currentTimeFormatted: formatTime(current),
-        totalTimeFormatted: formatTime(duration),
-      });
-      return;
-    }
-
-    const ms = Math.floor(current * 1000);
-    let activeAyah = this.state.get().currentAyah;
-    if (this.currentTimestamps.length > 0) {
+      nextAyah = this.pendingSeekAyah ?? prev.currentAyah;
+    } else if (this.currentTimestamps.length > 0) {
+      const ms = Math.floor(current * 1000);
       const match = this.currentTimestamps.find(
         (t) => ms >= t.start_ms && ms < t.end_ms
       );
       if (match) {
-        activeAyah = match.ayah;
+        nextAyah = match.ayah;
       } else if (ms >= this.currentTimestamps[this.currentTimestamps.length - 1].end_ms) {
-        activeAyah = this.currentTimestamps[this.currentTimestamps.length - 1].ayah;
+        nextAyah = this.currentTimestamps[this.currentTimestamps.length - 1].ayah;
       }
     }
 
+    const progressChanged = Math.abs(progress - prev.playbackProgress) >= 0.001;
+    if (
+      nextAyah === prev.currentAyah &&
+      curFmt === prev.currentTimeFormatted &&
+      totFmt === prev.totalTimeFormatted &&
+      !progressChanged
+    ) {
+      return;
+    }
+
     this.state.patch({
-      currentAyah: activeAyah,
+      currentAyah: nextAyah,
       playbackProgress: progress,
-      currentTimeFormatted: formatTime(current),
-      totalTimeFormatted: formatTime(duration),
+      currentTimeFormatted: curFmt,
+      totalTimeFormatted: totFmt,
     });
   }
 
@@ -353,6 +433,7 @@ export class AudioPlayerManager {
       await this.play(snap.currentSurahId + 1, 1, snap.currentReciterId);
     } else {
       this.state.patch({ isPlaying: false });
+      void this.state.flushSave();
       this.updateMediaMetadata();
     }
   }

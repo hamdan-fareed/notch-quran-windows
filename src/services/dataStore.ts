@@ -93,22 +93,8 @@ export class QuranDataStore {
   }
 
   async audioUrl(reciterId: string, surahId: number): Promise<string | null> {
-    const rec = this.reciter(reciterId);
-    if (!rec) return null;
-
-    const padded = String(surahId).padStart(3, "0");
-    for (const ext of ["m4a", "mp3", "wav"]) {
-      const candidate = bridge.toAssetUrl(
-        joinPath(rec.folderPath, `${padded}.${ext}`)
-      );
-      try {
-        const resp = await fetch(candidate, { method: "HEAD" });
-        if (resp.ok) return candidate;
-      } catch {
-        // try next extension
-      }
-    }
-    return null;
+    const filePath = await bridge.resolveSurahAudio(reciterId, surahId);
+    return filePath ? bridge.toAssetUrl(filePath) : null;
   }
 
   async firstAvailableSurah(reciterId: string): Promise<number | null> {

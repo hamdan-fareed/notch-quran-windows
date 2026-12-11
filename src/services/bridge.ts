@@ -11,8 +11,17 @@ import type {
 
 export const bridge = {
   getAppSettings: () => invoke<AppSettings>("get_app_settings"),
+  savePlaybackPrefs: (prefs: {
+    lastSurahId: number;
+    lastAyah: number;
+    lastReciterId: string;
+    openOnHoverEnabled: boolean;
+    soundEffectsEnabled: boolean;
+  }) => invoke<void>("save_playback_prefs", { prefs }),
   saveAppSettings: (settings: AppSettings) =>
     invoke<void>("save_app_settings", { settings }),
+  resolveSurahAudio: (reciterId: string, surahId: number) =>
+    invoke<string | null>("resolve_surah_audio", { reciterId, surahId }),
   getResourcePaths: () => invoke<ResourcePaths>("get_resource_paths"),
   listReciters: () => invoke<Reciter[]>("list_reciters"),
   renameCustomReciter: (id: string, newName: string) =>
@@ -28,8 +37,8 @@ export const bridge = {
   ) =>
     invoke<void>("align_custom_audio", { paths, reciterName, defaultSurah }),
   openCustomRecitersFolder: () => invoke<void>("open_custom_reciters_folder"),
-  setNotchMode: (mode: "idle" | "playing" | "drawer") =>
-    invoke<void>("set_notch_mode", { mode }),
+  setNotchMode: (mode: "idle" | "playing" | "drawer", focus = false) =>
+    invoke<void>("set_notch_mode", { mode, focus }),
   openExpandedWindow: () => invoke<void>("open_expanded_window"),
   closeExpandedWindow: () => invoke<void>("close_expanded_window"),
   updateGlobalHotkey: (accelerator: string, displayLabel: string) =>

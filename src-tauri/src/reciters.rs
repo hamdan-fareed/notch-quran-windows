@@ -95,6 +95,25 @@ pub fn built_in_reciters(resources_dir: &Path) -> Vec<ReciterInfo> {
     ]
 }
 
+pub fn resolve_surah_audio_path(
+    app: &AppHandle,
+    reciter_id: &str,
+    surah_id: u32,
+) -> Option<String> {
+    let rec = list_all_reciters(app)
+        .into_iter()
+        .find(|r| r.id == reciter_id)?;
+    let padded = format!("{:03}", surah_id);
+    let folder = PathBuf::from(&rec.folder_path);
+    for ext in ["m4a", "mp3", "wav"] {
+        let candidate = folder.join(format!("{padded}.{ext}"));
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+    }
+    None
+}
+
 pub fn list_all_reciters(app: &AppHandle) -> Vec<ReciterInfo> {
     let res_dir = resolve_resources_dir(app);
     let mut list = built_in_reciters(&res_dir);

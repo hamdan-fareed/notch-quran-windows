@@ -9,6 +9,16 @@ use settings::{AppSettings, SettingsStore};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_autostart::ManagerExt;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaybackPrefsPayload {
+    last_surah_id: u32,
+    last_ayah: u32,
+    last_reciter_id: String,
+    open_on_hover_enabled: bool,
+    sound_effects_enabled: bool,
+}
+
 #[tauri::command]
 fn get_app_settings(store: tauri::State<SettingsStore>) -> Result<AppSettings, String> {
     store
@@ -16,6 +26,27 @@ fn get_app_settings(store: tauri::State<SettingsStore>) -> Result<AppSettings, S
         .lock()
         .map(|s| s.clone())
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_playback_prefs(
+    app: AppHandle,
+    store: tauri::State<SettingsStore>,
+    prefs: PlaybackPrefsPayload,
+) -> Result<(), String> {
+    let updated = {
+        let mut guard = store.settings.lock().map_err(|e| e.to_string())?;
+        guard.last_surah_id = prefs.last_surah_id;
+        guard.last_ayah = prefs.last_ayah;
+        guard.last_reciter_id = prefs.last_reciter_id;
+        guard.open_on_hover_enabled = prefs.open_on_hover_enabled;
+        guard.sound_effects_enabled = prefs.sound_effects_enabled;
+        guard.clone()
+    };
+    window_manager::set_open_on_hover_enabled(updated.open_on_hover_enabled);
+    store.save()?;
+    let _ = app.emit("prefs:updated", updated);
+    Ok(())
 }
 
 #[tauri::command]
@@ -28,9 +59,15 @@ fn save_app_settings(
         let mut guard = store.settings.lock().map_err(|e| e.to_string())?;
         *guard = settings.clone();
     }
+    window_manager::set_open_on_hover_enabled(settings.open_on_hover_enabled);
     store.save()?;
     let _ = app.emit("settings:updated", settings);
     Ok(())
+}
+
+#[tauri::command]
+fn resolve_surah_audio(app: AppHandle, reciter_id: String, surah_id: u32) -> Option<String> {
+    reciters::resolve_surah_audio_path(&app, &reciter_id, surah_id)
 }
 
 #[tauri::command]
@@ -106,8 +143,8 @@ fn open_custom_reciters_folder() -> Result<(), String> {
 }
 
 #[tauri::command]
-fn set_notch_mode(app: AppHandle, mode: String) -> Result<(), String> {
-    window_manager::set_notch_mode(&app, &mode)
+fn set_notch_mode(app: AppHandle, mode: String, focus: Option<bool>) -> Result<(), String> {
+    window_manager::set_notch_mode(&app, &mode, focus.unwrap_or(false))
 }
 
 #[tauri::command]
@@ -128,12 +165,14 @@ fn update_global_hotkey(
     display_label: String,
 ) -> Result<(), String> {
     hotkey::register_shortcut(&app, &accelerator)?;
-    {
+    let updated = {
         let mut guard = store.settings.lock().map_err(|e| e.to_string())?;
         guard.hotkey.accelerator = accelerator;
         guard.hotkey.display_label = display_label;
-    }
+        guard.clone()
+    };
     store.save()?;
+    let _ = app.emit("prefs:updated", updated);
     Ok(())
 }
 
@@ -145,11 +184,15 @@ fn get_autostart_enabled(app: AppHandle) -> bool {
 #[tauri::command]
 fn set_autostart_enabled(app: AppHandle, enabled: bool) -> Result<(), String> {
     let autolaunch = app.autolaunch();
-    if enabled {
+    let res = if enabled {
         autolaunch.enable().map_err(|e| e.to_string())
     } else {
         autolaunch.disable().map_err(|e| e.to_string())
+    };
+    if res.is_ok() {
+        let _ = app.emit("autostart:updated", enabled);
     }
+    res
 }
 
 #[tauri::command]
@@ -160,11 +203,12 @@ fn quit_app(app: AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let store = SettingsStore::load();
-    let initial_hotkey = store
+    let (initial_hotkey, initial_hover) = store
         .settings
         .lock()
-        .map(|s| s.hotkey.accelerator.clone())
-        .unwrap_or_else(|_| "Alt+Q".to_string());
+        .map(|s| (s.hotkey.accelerator.clone(), s.open_on_hover_enabled))
+        .unwrap_or_else(|_| ("Alt+Q".to_string(), true));
+    window_manager::set_open_on_hover_enabled(initial_hover);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -185,7 +229,9 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_app_settings,
+            save_playback_prefs,
             save_app_settings,
+            resolve_surah_audio,
             get_resource_paths,
             list_reciters,
             rename_custom_reciter,

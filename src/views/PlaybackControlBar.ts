@@ -26,11 +26,19 @@ export class LeftControlColumn {
   private reciterBtn: HTMLButtonElement;
   private reciterNameEl: HTMLElement;
   private playBtn: HTMLButtonElement;
+  private playIconEl: HTMLElement;
+  private playLabelEl: HTMLElement;
   private ayahBtn: HTMLButtonElement;
   private ayahNumEl: HTMLElement;
   private progressFill: HTMLElement;
   private currentTimeEl: HTMLElement;
   private totalTimeEl: HTMLElement;
+
+  private latestSnap: AppStateSnapshot | null = null;
+  private lastSurahId: number | null = null;
+  private lastReciterId: string | null = null;
+  private lastIsPlaying: boolean | null = null;
+  private lastAyah: number | null = null;
 
   constructor(private dataStore: QuranDataStore, private cb: PlaybackBarCallbacks) {
     this.el = document.createElement("div");
@@ -80,13 +88,18 @@ export class LeftControlColumn {
     recChev.innerHTML = CHEVRON_DOWN;
     this.reciterBtn.appendChild(recChev);
 
-    // Play/Pause + Ayah Row
+    // Play/Pause + Ayah Row (stable inner nodes so 50ms updates never drop clicks)
     const row = document.createElement("div");
     row.className = "play-ayah-row";
 
     this.playBtn = document.createElement("button");
     this.playBtn.type = "button";
     this.playBtn.className = "play-pill-btn tactile-btn";
+    this.playIconEl = document.createElement("span");
+    this.playIconEl.style.display = "inline-flex";
+    this.playIconEl.style.alignItems = "center";
+    this.playLabelEl = document.createElement("span");
+    this.playBtn.append(this.playIconEl, this.playLabelEl);
 
     this.ayahBtn = document.createElement("button");
     this.ayahBtn.type = "button";
@@ -116,48 +129,79 @@ export class LeftControlColumn {
     progressBlock.append(track, times);
 
     this.el.append(this.surahBtn, this.reciterBtn, row, progressBlock);
+
+    // Attach listeners ONCE
+    this.surahBtn.addEventListener("click", () => {
+      if (!this.latestSnap) return;
+      playClickSound(this.latestSnap.soundEffectsEnabled);
+      this.cb.onToggleDropdown(
+        this.latestSnap.activeDropdown === "surah" ? "none" : "surah"
+      );
+    });
+    this.reciterBtn.addEventListener("click", () => {
+      if (!this.latestSnap) return;
+      playClickSound(this.latestSnap.soundEffectsEnabled);
+      this.cb.onToggleDropdown(
+        this.latestSnap.activeDropdown === "reciter" ? "none" : "reciter"
+      );
+    });
+    this.ayahBtn.addEventListener("click", () => {
+      if (!this.latestSnap) return;
+      playClickSound(this.latestSnap.soundEffectsEnabled);
+      this.cb.onToggleDropdown(
+        this.latestSnap.activeDropdown === "ayah" ? "none" : "ayah"
+      );
+    });
+    this.playBtn.addEventListener("click", () => {
+      if (!this.latestSnap) return;
+      playClickSound(this.latestSnap.soundEffectsEnabled);
+      this.cb.onTogglePlayPause();
+    });
   }
 
   update(snap: AppStateSnapshot): void {
-    const chapter = this.dataStore.chapter(snap.currentSurahId);
-    const reciter = this.dataStore.reciter(snap.currentReciterId);
+    this.latestSnap = snap;
 
-    this.surahLabelEl.textContent = `SURAH ${String(snap.currentSurahId).padStart(2, "0")}`;
-    this.surahNameEl.textContent = chapter?.name_simple ?? "Al-Fatihah";
-    this.versesCountEl.textContent = `${chapter?.verses_count ?? 7} verses`;
+    if (this.lastSurahId !== snap.currentSurahId) {
+      this.lastSurahId = snap.currentSurahId;
+      const chapter = this.dataStore.chapter(snap.currentSurahId);
+      this.surahLabelEl.textContent = `SURAH ${String(snap.currentSurahId).padStart(2, "0")}`;
+      this.surahNameEl.textContent = chapter?.name_simple ?? "Al-Fatihah";
+      this.versesCountEl.textContent = `${chapter?.verses_count ?? 7} verses`;
+    }
     this.surahBtn.classList.toggle("active", snap.activeDropdown === "surah");
 
-    this.reciterNameEl.textContent = reciter?.name ?? "Abu Bakr al-Shatri";
+    const reciterName =
+      this.dataStore.reciter(snap.currentReciterId)?.name ?? "Abu Bakr al-Shatri";
+    if (
+      this.lastReciterId !== snap.currentReciterId ||
+      this.reciterNameEl.textContent !== reciterName
+    ) {
+      this.lastReciterId = snap.currentReciterId;
+      this.reciterNameEl.textContent = reciterName;
+    }
     this.reciterBtn.classList.toggle("active", snap.activeDropdown === "reciter");
 
-    this.playBtn.innerHTML = `${snap.isPlaying ? PAUSE_ICON : PLAY_ICON}<span>${
-      snap.isPlaying ? "Pause" : "Play"
-    }</span>`;
-    this.playBtn.title = snap.isPlaying ? "Pause" : "Play";
+    if (this.lastIsPlaying !== snap.isPlaying) {
+      this.lastIsPlaying = snap.isPlaying;
+      this.playIconEl.innerHTML = snap.isPlaying ? PAUSE_ICON : PLAY_ICON;
+      this.playLabelEl.textContent = snap.isPlaying ? "Pause" : "Play";
+      this.playBtn.title = snap.isPlaying ? "Pause" : "Play";
+    }
 
-    this.ayahNumEl.textContent = String(snap.currentAyah);
+    if (this.lastAyah !== snap.currentAyah) {
+      this.lastAyah = snap.currentAyah;
+      this.ayahNumEl.textContent = String(snap.currentAyah);
+    }
     this.ayahBtn.classList.toggle("active", snap.activeDropdown === "ayah");
 
     this.progressFill.style.width = `${Math.max(2, snap.playbackProgress * 100)}%`;
-    this.currentTimeEl.textContent = snap.currentTimeFormatted;
-    this.totalTimeEl.textContent = snap.totalTimeFormatted;
-
-    this.surahBtn.onclick = () => {
-      playClickSound(snap.soundEffectsEnabled);
-      this.cb.onToggleDropdown(snap.activeDropdown === "surah" ? "none" : "surah");
-    };
-    this.reciterBtn.onclick = () => {
-      playClickSound(snap.soundEffectsEnabled);
-      this.cb.onToggleDropdown(snap.activeDropdown === "reciter" ? "none" : "reciter");
-    };
-    this.ayahBtn.onclick = () => {
-      playClickSound(snap.soundEffectsEnabled);
-      this.cb.onToggleDropdown(snap.activeDropdown === "ayah" ? "none" : "ayah");
-    };
-    this.playBtn.onclick = () => {
-      playClickSound(snap.soundEffectsEnabled);
-      this.cb.onTogglePlayPause();
-    };
+    if (this.currentTimeEl.textContent !== snap.currentTimeFormatted) {
+      this.currentTimeEl.textContent = snap.currentTimeFormatted;
+    }
+    if (this.totalTimeEl.textContent !== snap.totalTimeFormatted) {
+      this.totalTimeEl.textContent = snap.totalTimeFormatted;
+    }
   }
 }
 

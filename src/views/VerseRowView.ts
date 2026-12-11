@@ -10,10 +10,10 @@ export function createVerseRow(params: {
   surahId: number;
   surahName: string;
   isActive: boolean;
-  soundEnabled: boolean;
+  isSoundEnabled: () => boolean;
   onSelect: (ayah: number) => void;
 }): HTMLElement {
-  const { verse, surahId, surahName, isActive, soundEnabled, onSelect } = params;
+  const { verse, surahId, surahName, isActive, isSoundEnabled, onSelect } = params;
 
   const row = document.createElement("div");
   row.className = isActive ? "verse-row active" : "verse-row";
@@ -35,7 +35,7 @@ export function createVerseRow(params: {
 
   copyBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    playClickSound(soundEnabled);
+    playClickSound(isSoundEnabled());
     const formatted = `"${verse.text}" — ${surahName} ${surahId}:${verse.ayah}`;
     void bridge.copyText(formatted);
     copyBtn.innerHTML = CHECK_SVG;
@@ -47,7 +47,7 @@ export function createVerseRow(params: {
   });
 
   row.addEventListener("click", () => {
-    playClickSound(soundEnabled);
+    playClickSound(isSoundEnabled());
     onSelect(verse.ayah);
   });
 
