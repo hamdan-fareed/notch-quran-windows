@@ -44,6 +44,18 @@ jobs:
         shell: pwsh
         run: ./scripts/build_munajjam_sidecar.ps1
 
+      - name: Sync version from Git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $Ver = $env:GITHUB_REF_NAME -replace '^v', ''
+          Write-Host "Syncing version to $Ver..."
+          (Get-Content package.json) -replace '"version":\s*"[^"]+"', "`"version`": `"$Ver`"" | Set-Content package.json
+          (Get-Content src-tauri/tauri.conf.json) -replace '"version":\s*"[^"]+"', "`"version`": `"$Ver`"" | Set-Content src-tauri/tauri.conf.json
+          $cargo = Get-Content src-tauri/Cargo.toml -Raw
+          $cargo = [regex]::Replace($cargo, '(?m)^version\s*=\s*"[^"]+"', "version = `"$Ver`"", 1)
+          Set-Content src-tauri/Cargo.toml $cargo -NoNewline
+
       - name: Build Tauri NSIS Windows Installer
         uses: tauri-apps/tauri-action@v0
         env:
